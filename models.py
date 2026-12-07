@@ -74,7 +74,9 @@ class DeltaNetMem(nn.Module):
     def __init__(self, dim, num_heads=4):
         super().__init__()
         from fla.layers import DeltaNet
-        self.mem = DeltaNet(hidden_size=dim, num_heads=num_heads)
+        # fused_recurrent works in float32; fla's default 'chunk' kernel (used for sequences
+        # longer than 64 tokens) requires bfloat16, which a T4 GPU does not support well.
+        self.mem = DeltaNet(hidden_size=dim, num_heads=num_heads, mode="fused_recurrent")
 
     def forward(self, h):
         return _out(self.mem(h))
