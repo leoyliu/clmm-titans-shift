@@ -27,7 +27,7 @@ Watch the training logs: recall accuracy should reach 90%+ before the shift resu
          "!pip install -q flash-linear-attention || echo 'fla install failed: DeltaNet will be skipped'"),
     md("## Code files (written to disk)")]
 
-for name in ["data.py", "models.py", "train_eval.py", "plot.py"]:
+for name in ["data.py", "models.py", "train_eval.py", "plot.py", "eval_long.py"]:
     src = open(os.path.join(HERE, name)).read()
     cells.append(code(f"%%writefile {name}\n{src}"))
 
@@ -42,32 +42,41 @@ learning rate (`--lr`) in the next cells.
     md("## 2. Everything else (seed 0 of each model first; each run is roughly 20-30 min on a T4)"),
     code("""
 # Seed 0 of every model first (enough for the presentation), then seeds 1 and 2.
-# Plots in results/ are refreshed after each round, so partial results are usable.
+# Skips runs that are already done, so it is safe to re-run after a disconnect.
+# After each round: long-stream evaluation (4 phases x 24 pairs) and fresh plots.
+import os
+STEPS = 2000
+done = lambda m, s: os.path.exists(f"results/{m}_seed{s}_eval.json")
 for s in [0, 1, 2]:
     for m in ["titans", "fastslow", "deltanet"]:
-        if (m, s) == ("titans", 0):
-            continue  # already trained above
+        if done(m, s):
+            continue
         print(f"\\n===== {m} seed {s} =====")
         !python train_eval.py --memory {m} --seed {s} --steps {STEPS} || echo "!!! {m} seed {s} failed, continuing"
+    print(f"\\n===== long-stream evaluation after seed {s} =====")
+    !python eval_long.py
     !python plot.py results
+    !python plot.py results_long
 """),
     md("## 3. Summary and plots"),
     code("""
-!python plot.py results
 import pandas as pd
 from IPython.display import Image, display
-display(pd.read_csv("results/summary.csv"))
-for f in ["training_curves.png", "forgetting.png", "plasticity.png"]:
-    display(Image(f"results/{f}"))
+for d in ["results", "results_long"]:
+    print(d)
+    display(pd.read_csv(f"{d}/summary.csv"))
+    for f in ["forgetting.png", "plasticity.png"]:
+        display(Image(f"{d}/{f}"))
+display(Image("results/training_curves.png"))
 """),
     code("""
 import glob
-for f in sorted(glob.glob("results/R_*_abrupt.png")):
+for f in sorted(glob.glob("results_long/R_*_abrupt.png")):
     display(Image(f))
 """),
     md("## 4. Download results"),
     code("""
-!zip -qr results.zip results -x "*.pt"
+!zip -qr results.zip results results_long
 from google.colab import files
 files.download("results.zip")
 """),

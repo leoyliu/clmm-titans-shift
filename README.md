@@ -15,7 +15,8 @@ memory, our stand-in for HOPE's Continuum Memory System) and DeltaNet.
 | `data.py` | Synthetic MQAR data. Training batches (no shift) and test streams with 5 shift types (`none`, `covariate`, `label`, `domain`, `conflict`) x 2 patterns (`abrupt`, `gradual`) |
 | `models.py` | Shared backbone + swappable memory layer: `titans`, `fastslow`, `deltanet` |
 | `train_eval.py` | Trains one model on unshifted data, saves it, evaluates every shift setting |
-| `plot.py` | Summary table over seeds + plots |
+| `eval_long.py` | Re-evaluates saved models on longer streams (4 phases x 24 pairs = 96 pairs, twice the training length) so the memory is under capacity pressure; writes `results_long/` |
+| `plot.py` | Summary table over seeds + plots (`python plot.py results_long` for the long streams) |
 | `run_all.sh` | All models x seeds 0,1,2, then plots |
 | `run_colab.ipynb` | The same, as one Colab notebook (Runtime > Run all) |
 
@@ -59,7 +60,11 @@ the shift results.** If it does not, raise `--steps` or lower `--lr`.
   at chance.
 - Batch size shrinks for longer sequences (`--token_budget`, default 2400 tokens). Titans'
   memory is GPU-memory hungry: batch 64 at 32 pairs ran out of memory on a T4.
-- On a T4, Titans reaches the 48-pair stage in about 350 steps (~3 minutes).
+- On a T4, Titans reaches the 48-pair stage in about 350 steps (~3 minutes); a full 2000-step
+  run plus evaluation takes about 20-25 minutes.
+- On the default 48-pair test streams, Titans (seed 0) showed no forgetting under covariate,
+  label or domain shift: the stream never exceeds what the memory was trained to hold. Only
+  the conflict (concept) shift caused errors. That is why `eval_long.py` exists.
 - Fast/slow Titans: fast memory updates every 4 tokens, slow memory every 16; a learned gate
   mixes them (`models.py`).
 - HOPE: no official code. If a community reproduction's CMS layer can be extracted, add it to
