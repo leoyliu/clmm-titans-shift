@@ -17,14 +17,34 @@ cells = [md("""
 # CLMM project: Titans vs. multi-timescale memory under distribution shift
 
 **Runtime > Change runtime type > T4 GPU**, then **Runtime > Run all**.
-It trains Titans, fast/slow Titans and DeltaNet (3 seeds each), evaluates all shift settings,
-plots the results and downloads a zip of `results/`.
+It trains Titans, fast/slow Titans and DeltaNet (3 seeds each), evaluates all shift settings
+on short (48-pair) and long (96-pair) streams, and plots the results. Everything is saved to
+Google Drive (MyDrive/clmm_results). Total time on a T4: about 3.5 hours.
 
 Watch the training logs: recall accuracy should reach 90%+ before the shift results mean anything.
 """),
     code("!nvidia-smi --query-gpu=name,memory.total --format=csv"),
     code("!pip install -q titans-pytorch matplotlib\n"
          "!pip install -q flash-linear-attention || echo 'fla install failed: DeltaNet will be skipped'"),
+    md("""
+## Save results to Google Drive
+Colab deletes everything when the session ends. This keeps `results/` and `results_long/` in
+**MyDrive/clmm_results**, so nothing is lost, and re-running the notebook after a disconnect
+continues where it stopped (finished runs are skipped). Approve the Drive pop-up when asked.
+"""),
+    code("""
+from google.colab import drive
+import os
+drive.mount("/content/drive")
+SAVE = "/content/drive/MyDrive/clmm_results"
+for d in ["results", "results_long"]:
+    os.makedirs(f"{SAVE}/{d}", exist_ok=True)
+    if not os.path.islink(d):
+        if os.path.isdir(d):
+            os.system(f"cp -r {d}/. {SAVE}/{d}/ && rm -rf {d}")
+        os.symlink(f"{SAVE}/{d}", d)
+print("Results are saved in Google Drive: MyDrive/clmm_results")
+"""),
     md("## Code files (written to disk)")]
 
 for name in ["data.py", "models.py", "train_eval.py", "plot.py", "eval_long.py"]:
@@ -37,8 +57,10 @@ cells += [
 Look at the training accuracy before running everything. If it stays low, change STEPS or the
 learning rate (`--lr`) in the next cells.
 """),
-    code("STEPS = 2000   # Titans reaches the 48-pair stage in ~350 steps on a T4\n"
-         "!python train_eval.py --memory titans --seed 0 --steps {STEPS}"),
+    code("import os\n"
+         "STEPS = 2000   # Titans reaches the 48-pair stage in ~350 steps on a T4\n"
+         "if not os.path.exists(\"results/titans_seed0_eval.json\"):\n"
+         "    !python train_eval.py --memory titans --seed 0 --steps {STEPS}"),
     md("## 2. Everything else (seed 0 of each model first; each run is roughly 20-30 min on a T4)"),
     code("""
 # Seed 0 of every model first (enough for the presentation), then seeds 1 and 2.
