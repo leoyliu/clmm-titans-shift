@@ -32,9 +32,13 @@ class ShortConv(nn.Module):
         return self.conv(h).transpose(1, 2)
 
 
-def _titans_memory(dim, chunk_size):
+def _titans_memory(dim, chunk_size, depth=2, momentum=True, norm_residual=True, **nm_kwargs):
+    # Defaults (depth 2, expansion 4, momentum on, LayerNorm+residual around the memory MLP)
+    # are exactly the titans-pytorch defaults used in the main experiments.
     from titans_pytorch import NeuralMemory
-    return NeuralMemory(dim=dim, chunk_size=chunk_size)
+    return NeuralMemory(dim=dim, chunk_size=chunk_size, momentum=momentum,
+                        mem_model_norm_add_residual=norm_residual,
+                        default_model_kwargs=dict(depth=depth, expansion_factor=4.), **nm_kwargs)
 
 
 def _out(o):
@@ -42,10 +46,10 @@ def _out(o):
 
 
 class TitansMem(nn.Module):
-    def __init__(self, dim, chunk_size=4):
+    def __init__(self, dim, chunk_size=4, **mem_kwargs):
         super().__init__()
         self.conv = ShortConv(dim)
-        self.mem = _titans_memory(dim, chunk_size)
+        self.mem = _titans_memory(dim, chunk_size, **mem_kwargs)
 
     def forward(self, h):
         h = h + self.conv(h)
@@ -83,6 +87,27 @@ class DeltaNetMem(nn.Module):
 
 
 MEMORIES = {"titans": TitansMem, "fastslow": FastSlowTitansMem, "deltanet": DeltaNetMem}
+
+# Ablations of Titans' memory (final report). "linear" = one weight matrix, no LayerNorm/residual
+# wrapper, so the memory is M(k) = W k. With momentum off as well, one Titans step is a delta-rule
+# step (plus Titans' forgetting gate and chunked writes).
+from functools import partial
+MEMORIES.update({
+    "titans_linear": partial(TitansMem, depth=1, norm_residual=False),
+    "titans_nomom": partial(TitansMem, momentum=False),
+    "titans_linear_nomom": partial(TitansMem, depth=1, norm_residual=False, momentum=False),
+})
+
+# Round 2: test the write strength. qk_rmsnorm normalizes keys (and queries), so with the
+# mean-squared loss one step moves M(k) by 2*theta*(v - M(k)) and theta = 0.5 replaces the
+# old value exactly. max_lr=10 lets the learned step size grow 10x without key normalization.
+MEMORIES.update({
+    "titans_linear_nomom_qknorm": partial(TitansMem, depth=1, norm_residual=False, momentum=False,
+                                          qk_rmsnorm=True),
+    "titans_linear_nomom_lr10": partial(TitansMem, depth=1, norm_residual=False, momentum=False,
+                                        default_step_transform_max_lr=10.),
+    "titans_qknorm": partial(TitansMem, qk_rmsnorm=True),
+})
 
 
 class RecallModel(nn.Module):

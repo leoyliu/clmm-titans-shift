@@ -1,71 +1,51 @@
-# Forgetting in Test-Time Memory: Titans vs. Nested Learning Under Distribution Shift
+# When Does Test-Time Memory Forget?
 
-COMS 6998 Continual Learning and Memory Models, Fall 2026.
-Leo Liu, Jiawen Lyu, Chenjishi Lin, Haoyang Li.
+Code for our COMS 6998 (Continual Learning and Memory Models, Fall 2026) project.
+We test Titans, a fast/slow multi-timescale Titans variant (a simplified stand-in for HOPE), and DeltaNet
+on a synthetic associative-recall task whose input changes in one controlled way at a time
+(covariate, label, domain and conflict shift), with all weights frozen after training.
 
-We train small memory models on plain associative recall, freeze their weights, then feed
-them streams whose distribution changes between phases. All forgetting happens inside the
-test-time memory. We compare Titans with a simplified multi-timescale Titans (fast + slow
-memory, our stand-in for HOPE's Continuum Memory System) and DeltaNet.
+Team: Yuanyi (Leo) Liu, Jiawen Lyu, Chenjishi Lin, Haoyang Li.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `data.py` | Synthetic MQAR data. Training batches (no shift) and test streams with 5 shift types (`none`, `covariate`, `label`, `domain`, `conflict`) x 2 patterns (`abrupt`, `gradual`) |
-| `models.py` | Shared backbone + swappable memory layer: `titans`, `fastslow`, `deltanet` |
-| `train_eval.py` | Trains one model on unshifted data, saves it, evaluates every shift setting |
-| `eval_long.py` | Re-evaluates saved models on longer streams (4 phases x 24 pairs = 96 pairs, twice the training length) so the memory is under capacity pressure; writes `results_long/` |
-| `plot.py` | Summary table over seeds + plots (`python plot.py results_long` for the long streams) |
-| `run_all.sh` | All models x seeds 0,1,2, then plots |
-| `run_colab.ipynb` | The same, as one Colab notebook (Runtime > Run all) |
+| `data.py` | Training batches (plain recall, no shift) and test streams with each shift type and pattern |
+| `models.py` | Shared backbone with a swappable memory layer: `titans`, `fastslow`, `deltanet`, plus the Titans ablation variants |
+| `train_eval.py` | Trains one model with the curriculum, then evaluates every shift on 48-pair streams (accuracy matrix, forgetting, plasticity, overwrite / stale / other) |
+| `eval_long.py` | Re-evaluates saved models on 96-pair streams |
+| `plot.py` | Plots and `summary.csv` from a results folder |
+| `run_all.sh` | All three models x seeds 0, 1, 2 from the command line, then plots |
+| `random_tokens/` | Versions of `data.py`, `train_eval.py`, `eval_long.py` that map every token to a random id in a 10,000-token vocabulary, drawn per seed |
+| `notebooks/` | The Colab notebooks we ran (T4 GPU). Each one writes the code files it needs, so it runs on its own |
+| `results/` | Per-seed evaluation files and summary tables behind every number in the report |
+| `report_figures/` | Scripts for the report figures |
 
-## Quick start (GPU recommended)
+## Reproducing the results
+
+All runs used a Colab T4 GPU, `titans-pytorch==0.6.0` and `flash-linear-attention==0.6.1`.
+Each notebook: Runtime > Change runtime type > T4 GPU, then Run all. Results are saved to Google Drive.
+
+| Notebook | Runs | Report |
+|---|---|---|
+| `run_colab_main.ipynb` | Titans, fast/slow Titans, DeltaNet; 3 seeds; all shifts, 48 and 96 pairs | Figures 3-4, Table 3 |
+| `run_colab_ablation_round1.ipynb` | Titans with a linear memory, no momentum, and both | Table 1, Figure 5 |
+| `run_colab_ablation_round2.ipynb` | Titans with normalized keys and a 10x step-size cap | Table 1, Figure 5 |
+| `run_colab_random_tokens.ipynb` | All three models with random token ids | Appendix, Table 2 |
+
+Single run from the command line (GPU needed for DeltaNet):
 
 ```bash
-pip install titans-pytorch matplotlib
-pip install flash-linear-attention        # only for DeltaNet, needs a CUDA GPU
-python train_eval.py --memory titans --seed 0      # one run
-bash run_all.sh                                    # everything
+pip install titans-pytorch==0.6.0 flash-linear-attention==0.6.1 matplotlib pandas
+python train_eval.py --memory titans --seed 0 --steps 2000 --out results
+python eval_long.py --src results --out results_long
+python plot.py results
 ```
 
-Training prints recall accuracy every 100 steps. **Check it gets high (90%+) before trusting
-the shift results.** If it does not, raise `--steps` or lower `--lr`.
+`--memory` takes `titans`, `fastslow`, `deltanet`, or an ablation variant:
+`titans_linear`, `titans_nomom`, `titans_linear_nomom`, `titans_linear_nomom_qknorm`,
+`titans_linear_nomom_lr10`, `titans_qknorm`. With no ablation option set, `models.py` builds exactly the
+models of the main runs (same parameter counts).
 
-## Outputs (in `results/`)
-
-- `<model>_seed<k>_eval.json`: for each `shift/pattern`, the accuracy matrix `R`
-  (`R[i][j]` = accuracy on phase j's keys, queried right after phase i), `forgetting`,
-  `plasticity`, `final_avg_acc`, `phase_A_final_acc`
-- `summary.csv`: mean and std over seeds
-- `forgetting.png`, `plasticity.png`, `R_<model>_<shift>_abrupt.png`, `training_curves.png`
-
-## Metrics
-
-- **Forgetting**: for each earlier phase, best accuracy it ever had minus its accuracy at the
-  end of the stream, averaged over phases.
-- **Plasticity**: accuracy on each phase right after reading it.
-- The `none` shift is the control: some forgetting comes just from storing more pairs.
-  Compare each shift against `none` to see the effect of the shift itself.
-- For `conflict`, the correct answer is a key's latest value, so dropping the old value is the
-  desired behavior.
-
-## Notes
-
-- Titans layers have a short causal convolution before the memory (as in the Titans paper).
-  Without it the memory cannot link a key token with the value token after it, and the model
-  stays at chance.
-- Training uses an adaptive curriculum: 8 pairs until running accuracy passes 90%, then 16,
-  32, then a mix of all lengths up to 48. Trained on 48 pairs from the start, the model stays
-  at chance.
-- Batch size shrinks for longer sequences (`--token_budget`, default 2400 tokens). Titans'
-  memory is GPU-memory hungry: batch 64 at 32 pairs ran out of memory on a T4.
-- On a T4, Titans reaches the 48-pair stage in about 350 steps (~3 minutes); a full 2000-step
-  run plus evaluation takes about 20-25 minutes.
-- On the default 48-pair test streams, Titans (seed 0) showed no forgetting under covariate,
-  label or domain shift: the stream never exceeds what the memory was trained to hold. Only
-  the conflict (concept) shift caused errors. That is why `eval_long.py` exists.
-- Fast/slow Titans: fast memory updates every 4 tokens, slow memory every 16; a learned gate
-  mixes them (`models.py`).
-- HOPE: no official code. If a community reproduction's CMS layer can be extracted, add it to
-  `MEMORIES` in `models.py`.
+Report figures: `cd report_figures && python make_result_figs.py && python make_overview.py && python make_scatter.py`.

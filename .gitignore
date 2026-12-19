@@ -1,5 +1,5 @@
-results/
-*.pt
 __pycache__/
-*.zip
+*.pyc
+*.pt
+results_*/
 .ipynb_checkpoints/

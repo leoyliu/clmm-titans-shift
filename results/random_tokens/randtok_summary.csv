@@ -1,0 +1,13 @@
+tokens,model,pairs,seeds,curriculum_finished,overwrite,stale,other,forgetting_noshift,forgetting_ordinary
+main (ordered ids),titans,48,3,"[True, True, True]",53.6 ± 1.6,45.9 ± 1.4,0.5 ± 0.2,0.0 ± 0.0,0.0 ± 0.0
+main (ordered ids),titans,96,3,,49.5 ± 1.1,46.9 ± 0.9,3.6 ± 0.4,0.7 ± 0.1,0.5 ± 0.1
+main (ordered ids),fastslow,48,3,"[True, True, True]",54.2 ± 0.5,45.4 ± 0.3,0.4 ± 0.3,0.0 ± 0.0,0.1 ± 0.0
+main (ordered ids),fastslow,96,3,,51.6 ± 3.4,44.2 ± 3.1,4.3 ± 0.4,1.6 ± 0.7,1.2 ± 0.6
+main (ordered ids),deltanet,48,3,"[True, True, True]",75.1 ± 1.5,24.4 ± 1.5,0.6 ± 0.1,0.8 ± 0.0,0.5 ± 0.0
+main (ordered ids),deltanet,96,3,,73.3 ± 1.2,24.0 ± 1.2,2.7 ± 0.4,12.2 ± 0.7,11.7 ± 0.6
+random ids,titans,48,3,"[True, True, True]",55.8 ± 1.2,43.3 ± 1.0,0.8 ± 0.2,0.1 ± 0.0,0.0 ± 0.0
+random ids,titans,96,3,,50.6 ± 1.7,45.7 ± 1.7,3.7 ± 0.0,0.7 ± 0.2,0.7 ± 0.2
+random ids,fastslow,48,3,"[True, True, True]",54.2 ± 2.6,44.9 ± 2.4,0.9 ± 0.2,0.0 ± 0.0,0.0 ± 0.0
+random ids,fastslow,96,3,,51.7 ± 2.1,41.9 ± 2.8,6.4 ± 3.4,6.7 ± 9.8,5.6 ± 7.9
+random ids,deltanet,48,3,"[True, True, True]",77.1 ± 0.9,22.5 ± 0.9,0.4 ± 0.1,0.5 ± 0.1,0.4 ± 0.1
+random ids,deltanet,96,3,,73.2 ± 2.6,24.1 ± 2.2,2.7 ± 0.5,10.8 ± 0.1,10.6 ± 0.2
