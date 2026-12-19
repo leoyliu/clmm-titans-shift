@@ -69,42 +69,119 @@ def train(model, steps, device, bs, lr, token_budget=2400, log_every=100):
     return curve, stage == len(STAGES) - 1
 
 
+def summarize_binding_metrics(streams, preds, n_phases, shift):
+    """Count distinct keys once per A->B transition, using existing query batches.
+
+    preds[i][j][s] holds predictions for phase j's query list after phase i,
+    for stream s. Retention compares the SAME old query cohort/position at both
+    boundaries. All B boundaries are included (also for matched no-shift controls).
+    An overwrite is a net change from the previous boundary, not a mere repeat.
+    """
+    fields = ("updated_count", "overwrite_correct", "stale_count", "other_error_count",
+              "unaffected_count", "unaffected_before_correct", "unaffected_after_correct",
+              "unaffected_lost", "unaffected_recovered")
+    totals = dict.fromkeys(fields, 0)
+    per_phase = []
+    for i in range(1, n_phases, 2):  # B phases only, matching shift boundaries
+        c = dict.fromkeys(fields, 0)
+        for s, (_, phases) in enumerate(streams):
+            latest, history, cohort = {}, {}, {}
+            for j, (keys, vals, _) in enumerate(phases[:i]):
+                first = {}
+                for pos, (k, v) in enumerate(zip(keys.tolist(), vals.tolist())):
+                    latest[k] = v
+                    history.setdefault(k, []).append(v)
+                    first.setdefault(k, pos)
+                for k, pos in first.items():
+                    cohort[k] = (j, pos)
+            before = latest.copy()
+            written = {}
+            for pos, (k, v) in enumerate(zip(phases[i][0].tolist(), phases[i][1].tolist())):
+                latest[k] = v
+                history.setdefault(k, []).append(v)
+                written.setdefault(k, pos)  # unique key; first query occurrence
+            for k, pos in written.items():
+                if k not in before or before[k] == latest[k]:
+                    continue
+                pred = int(preds[i][i][s, pos])
+                c["updated_count"] += 1
+                if pred == latest[k]:
+                    c["overwrite_correct"] += 1
+                elif pred in history[k][:-1]:
+                    c["stale_count"] += 1
+                else:
+                    c["other_error_count"] += 1
+            for k, target in before.items():
+                if k in written:  # even a same-value rewrite can refresh memory
+                    continue
+                j, pos = cohort[k]
+                ok_before = int(preds[i-1][j][s, pos]) == target
+                ok_after = int(preds[i][j][s, pos]) == target
+                c["unaffected_count"] += 1
+                c["unaffected_before_correct"] += int(ok_before)
+                c["unaffected_after_correct"] += int(ok_after)
+                c["unaffected_lost"] += int(ok_before and not ok_after)
+                c["unaffected_recovered"] += int(not ok_before and ok_after)
+        for key in fields:
+            totals[key] += c[key]
+        per_phase.append({"phase": i, **c})
+    u = totals["updated_count"]
+    n = totals["unaffected_count"]
+    assert u == totals["overwrite_correct"] + totals["stale_count"] + totals["other_error_count"]
+    assert totals["unaffected_before_correct"] - totals["unaffected_after_correct"] == totals["unaffected_lost"] - totals["unaffected_recovered"]
+    return {
+        "overwrite_accuracy": totals["overwrite_correct"] / u if u else None,
+        "stale_binding_error": totals["stale_count"] / u if u else None,
+        "other_error": totals["other_error_count"] / u if u else None,
+        "unaffected_forgetting": (totals["unaffected_before_correct"] - totals["unaffected_after_correct"]) / n if n else None,
+        "unaffected_before_accuracy": totals["unaffected_before_correct"] / n if n else None,
+        "unaffected_after_accuracy": totals["unaffected_after_correct"] / n if n else None,
+        **totals,
+        "binding_metrics_by_phase": per_phase,
+    }
+
+
 @torch.no_grad()
 def evaluate(model, shift, pattern, device, n_phases=3, n_pairs=16, n_streams=128, eval_bs=32):
-    """R[i][j] = recall accuracy on the keys of phase j, queried right after phase i ends.
-    For 'conflict' the correct answer is the latest value bound to a key."""
+    """Keep the original R matrix/query protocol and add key-level metrics."""
+    if n_phases < 2 or n_streams < 1 or eval_bs < 1:
+        raise ValueError("Need >=2 phases and positive n_streams/eval_bs")
+    was_training = model.training
     model.eval()
     streams = [test_stream(shift, pattern, n_phases, n_pairs, seed=10_000 + s)
                for s in range(n_streams)]
     R = [[None] * n_phases for _ in range(n_phases)]
-    for i in range(n_phases):
-        for j in range(i + 1):
-            xs, ys = [], []
-            for ctx, phases in streams:
-                latest = {}
-                for k, v, _ in phases[: i + 1]:
-                    latest.update(zip(k.tolist(), v.tolist()))
-                q = phases[j][0]
-                xs.append(torch.cat([ctx[: phases[i][2]], q]))
-                ys.append(torch.tensor([latest[k] for k in q.tolist()]))
-            x, y = torch.stack(xs), torch.stack(ys)
-            correct = 0
-            for b in range(0, len(x), eval_bs):          # small batches to bound GPU memory
-                xb, yb = x[b:b + eval_bs].to(device), y[b:b + eval_bs].to(device)
-                correct += (model(xb)[:, -yb.shape[1]:].argmax(-1) == yb).sum().item()
-            R[i][j] = correct / y.numel()
-    model.train()
+    preds = [[None] * n_phases for _ in range(n_phases)]
+    try:
+        for i in range(n_phases):
+            for j in range(i + 1):
+                xs, ys = [], []
+                for ctx, phases in streams:
+                    latest = {}
+                    for k, v, _ in phases[: i + 1]:
+                        latest.update(zip(k.tolist(), v.tolist()))
+                    q = phases[j][0]
+                    xs.append(torch.cat([ctx[: phases[i][2]], q]))
+                    ys.append(torch.tensor([latest[k] for k in q.tolist()]))
+                x, y = torch.stack(xs), torch.stack(ys)
+                chunks = []
+                for b in range(0, len(x), eval_bs):
+                    xb = x[b:b + eval_bs].to(device)
+                    chunks.append(model(xb)[:, -y.shape[1]:].argmax(-1).cpu())
+                pred = torch.cat(chunks, dim=0)
+                preds[i][j] = pred
+                R[i][j] = (pred == y).sum().item() / y.numel()
+    finally:
+        model.train(was_training)
     last = n_phases - 1
     return {
         "R": R,
-        # drop from the best accuracy a phase ever had to its accuracy at the end
         "forgetting": sum(max(R[t][j] for t in range(j, n_phases)) - R[last][j]
                           for j in range(last)) / last,
-        # accuracy on each phase right after reading it
         "plasticity": sum(R[i][i] for i in range(n_phases)) / n_phases,
         "final_avg_acc": sum(R[last][j] for j in range(n_phases)) / n_phases,
-        # accuracy on the first phase (A) at the end of the stream
         "phase_A_final_acc": R[last][0],
+        **summarize_binding_metrics(streams, preds, n_phases, shift),
     }
 
 

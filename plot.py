@@ -34,50 +34,125 @@ def load():
     return {m: runs[m] for m in NAMES if m in runs}
 
 
+NEW_METRICS = ["overwrite_accuracy", "stale_binding_error", "other_error",
+               "unaffected_forgetting", "unaffected_before_accuracy", "unaffected_after_accuracy"]
+COUNTS = ["updated_count", "overwrite_correct", "stale_count", "other_error_count",
+          "unaffected_count", "unaffected_before_correct", "unaffected_after_correct"]
+
+
+def metric_values(rs, setting, metric):
+    return np.array([r[setting][metric] for r in rs
+                     if setting in r and r[setting].get(metric) is not None], dtype=float)
+
+
+def stats(vals):
+    # Sample SD over independent training seeds; undefined for fewer than 2.
+    return (float(vals.mean()), float(vals.std(ddof=1)) if len(vals) > 1 else None) if len(vals) else (None, None)
+
+
 def write_summary(runs):
     with open(f"{OUT}/summary.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["model", "shift", "pattern", "seeds",
-                    "forgetting_mean", "forgetting_std", "plasticity_mean", "plasticity_std",
-                    "final_avg_acc_mean", "phase_A_final_acc_mean"])
+        old = ["forgetting", "plasticity", "final_avg_acc", "phase_A_final_acc"]
+        cols = ["model", "shift", "pattern", "seeds"]
+        for metric in old + NEW_METRICS:
+            cols.extend([metric + "_mean", metric + "_std", metric + "_n_seeds"])
+        cols.extend([k + "_sum" for k in COUNTS])
+        w.writerow(cols)
         for m, rs in runs.items():
             for s in SHIFTS:
                 for p in PATTERNS:
-                    k = f"{s}/{p}"
-                    get = lambda key: np.array([r[k][key] for r in rs])
-                    w.writerow([NAMES[m], s, p, len(rs),
-                                f"{get('forgetting').mean():.3f}", f"{get('forgetting').std():.3f}",
-                                f"{get('plasticity').mean():.3f}", f"{get('plasticity').std():.3f}",
-                                f"{get('final_avg_acc').mean():.3f}",
-                                f"{get('phase_A_final_acc').mean():.3f}"])
+                    setting = f"{s}/{p}"
+                    present = [r for r in rs if setting in r]
+                    if not present:
+                        continue
+                    row = [NAMES[m], s, p, len(present)]
+                    for metric in old + NEW_METRICS:
+                        vals = metric_values(present, setting, metric)
+                        mean, sd = stats(vals)
+                        row.extend(["" if mean is None else f"{mean:.6f}",
+                                    "" if sd is None else f"{sd:.6f}", len(vals)])
+                    for k in COUNTS:
+                        vals = metric_values(present, setting, k)
+                        row.append(int(vals.sum()) if len(vals) else "")
+                    w.writerow(row)
 
 
-def bar_metric(runs, metric, ylabel):
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8), sharey=True)
+def bar_metric(runs, metric, ylabel, shifts=None):
+    shifts = shifts or SHIFTS
+    shifts = [s for s in shifts if any(len(metric_values(rs, f"{s}/{p}", metric))
+                                       for rs in runs.values() for p in PATTERNS)]
+    if not shifts:
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(max(7, len(shifts)*2.2), 3.8), sharey=True)
     width = 0.8 / max(len(runs), 1)
-    x = np.arange(len(SHIFTS))
+    x = np.arange(len(shifts))
     for ax, p in zip(axes, PATTERNS):
         for i, (m, rs) in enumerate(runs.items()):
-            vals = np.array([[r[f"{s}/{p}"][metric] for s in SHIFTS] for r in rs])
-            ax.bar(x + (i - (len(runs) - 1) / 2) * width, vals.mean(0), width,
-                   yerr=vals.std(0) if len(rs) > 1 else None, capsize=3,
-                   color=COLORS[m], label=NAMES[m])
-        ax.set_xticks(x, SHIFTS)
+            for j, s in enumerate(shifts):
+                vals = metric_values(rs, f"{s}/{p}", metric)
+                mean, sd = stats(vals)
+                pos = x[j] + (i - (len(runs)-1)/2) * width
+                if mean is None:
+                    ax.text(pos, 0.012, "N/A", rotation=90, fontsize=7, ha="center")
+                    continue
+                ax.bar(pos, mean, width, yerr=sd, capsize=3,
+                       color=COLORS[m], label=NAMES[m] if j == 0 else None)
+        ax.set_xticks(x, shifts)
         ax.set_title(f"{p} shift")
         ax.axhline(0, color="#999", lw=0.8)
         ax.spines[["top", "right"]].set_visible(False)
     axes[0].set_ylabel(ylabel)
-    axes[1].legend(frameon=False)
+    if metric in ("overwrite_accuracy", "stale_binding_error", "other_error"):
+        axes[0].set_ylim(0, 1.05)
+    from matplotlib.patches import Patch
+    axes[1].legend(handles=[Patch(color=COLORS[m], label=NAMES[m]) for m in runs], frameon=False)
     fig.tight_layout()
     fig.savefig(f"{OUT}/{metric}.png", dpi=160)
+    plt.close(fig)
+
+
+def conflict_breakdown(runs):
+    metrics = ("overwrite_accuracy", "stale_binding_error", "other_error")
+    colors = ("#4c956c", "#bf6663", "#b9bdc5")
+    names = ("Correct latest value", "Stale value", "Other error")
+    if not any(len(metric_values(rs, f"conflict/{p}", metrics[0])) for rs in runs.values() for p in PATTERNS):
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), sharex=True)
+    for ax, p in zip(axes, PATTERNS):
+        for i, (m, rs) in enumerate(runs.items()):
+            eligible = [r for r in rs if all(r.get(f"conflict/{p}", {}).get(k) is not None for k in metrics)]
+            if not eligible:
+                ax.text(0.02, i, "N/A", va="center")
+                continue
+            left = 0.
+            for k, color in zip(metrics, colors):
+                v = metric_values(eligible, f"conflict/{p}", k).mean()
+                ax.barh(i, v, left=left, color=color)
+                if v >= .08:
+                    ax.text(left+v/2, i, f"{v:.0%}", ha="center", va="center", fontsize=9)
+                left += v
+        ax.set_yticks(range(len(runs)), [NAMES[m] for m in runs])
+        ax.invert_yaxis()
+        ax.set_title(p.capitalize())
+        ax.set_xlim(0, 1)
+        ax.set_xlabel("Fraction of updated-key predictions")
+        ax.spines[["top", "right"]].set_visible(False)
+    from matplotlib.patches import Patch
+    fig.legend(handles=[Patch(color=c,label=n) for c,n in zip(colors,names)], loc="lower center", ncol=3, frameon=False)
+    fig.tight_layout(rect=(0, .10, 1, 1))
+    fig.savefig(f"{OUT}/conflict_breakdown.png", dpi=160)
     plt.close(fig)
 
 
 def heatmaps(runs):
     for m, rs in runs.items():
         for s in SHIFTS:
+            present = [r for r in rs if f"{s}/abrupt" in r]
+            if not present:
+                continue
             R = np.array([[[np.nan if v is None else v for v in row]
-                            for row in r[f"{s}/abrupt"]["R"]] for r in rs], dtype=float)
+                            for row in r[f"{s}/abrupt"]["R"]] for r in present], dtype=float)
             R = np.nanmean(R, 0)
             fig, ax = plt.subplots(figsize=(3.4, 3))
             im = ax.imshow(R, vmin=0, vmax=1, cmap="Blues")
@@ -126,6 +201,10 @@ if __name__ == "__main__":
     write_summary(runs)
     bar_metric(runs, "forgetting", "forgetting (accuracy drop)")
     bar_metric(runs, "plasticity", "plasticity (accuracy on new phase)")
+    bar_metric(runs, "overwrite_accuracy", "Overwrite accuracy", ["conflict"])
+    bar_metric(runs, "stale_binding_error", "Stale-binding error rate", ["conflict"])
+    bar_metric(runs, "unaffected_forgetting", "Net unaffected-key accuracy drop", ["conflict", "none"])
+    conflict_breakdown(runs)
     heatmaps(runs)
     training_curves()
     print(f"wrote summary.csv and plots to {OUT}/")
